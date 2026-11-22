@@ -2655,6 +2655,9 @@ struct ContentView: View {
             }
             ObeliskLinuxSession.shared.startGame(game)
             game.arguments = []
+            // Madeira's starting screen (LibraryModel.prepare) waits for a Wine iOS session that
+            // never begins here: the Wine Linux surface takes over at once.
+            library.preparing = nil
             if !ObeliskLinuxSession.shared.running { library.error = ObeliskLinuxSession.shared.status }
         }
     }
