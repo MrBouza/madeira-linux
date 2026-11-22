@@ -169,6 +169,7 @@ struct SettingsPageView: View {
         case .epic: EpicSettingsSection(open: { sheet = $0 })
         case .ea: EASettingsSection(open: { sheet = $0 })
         case .runtimes:
+            if ObeliskLinuxSession.bundled { ObeliskLinuxSettingsSection() }
             WineMonoSettingsSection()
             if VCRedistModel.enabled { VCRedistSettingsSection() }
             WineGeckoSettingsSection()

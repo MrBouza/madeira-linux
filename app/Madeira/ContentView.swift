@@ -2374,6 +2374,10 @@ struct ContentView: View {
     }
 
     private func runFEXTest() {
+        guard !ObeliskLinuxSession.shared.requiresRestart else {
+            logStore.log("Restart Madeira before using the native FEX test after Linux.", level: .error)
+            return
+        }
         logStore.log("Starting FEX-Emu integration test...")
         jitStatus = .testing
 
@@ -2565,6 +2569,10 @@ struct ContentView: View {
     /// applies the entry's launch profile and runs the same full sequence as the
     /// developer interface's buttons.
     private func launchLibraryEntry(_ entry: LibraryEntry) {
+        guard !ObeliskLinuxSession.shared.requiresRestart else {
+            library.restartNotice = "Restart Madeira before switching from Linux to Wine iOS."
+            return
+        }
         // madeira-bcd: a game seen for the first time starts with Madeira's recommended
         // settings (GameRecommendationsApply.swift).
         var entry = entry
@@ -2734,6 +2742,11 @@ struct ContentView: View {
     /// to prepare code pages. Detach happens after Wine finishes + recovery.
     /// `profile` is a library entry whose launch profile applies to this run.
     private func runWineFullSequence(profile: LibraryEntry? = nil) {
+        guard !ObeliskLinuxSession.shared.requiresRestart else {
+            logStore.log("Restart Madeira before switching from the Linux test to Wine iOS.", level: .error)
+            if profile != nil { LibraryModel.shared.launchFailed("Restart Madeira before switching back to Wine iOS.") }
+            return
+        }
         guard jit_check_debugged() else {
             logStore.log("JIT not enabled. Press 'Enable JIT' first.", level: .error)
             if profile != nil { LibraryModel.shared.launchFailed() }
@@ -3503,6 +3516,10 @@ struct ContentView: View {
     /// `profile` is a Steam game's library entry (its Game details page): the
     /// session then takes that entry's display, performance and on-screen settings.
     private func startDock(_ game: DockGame, compactPool: Bool, profile: LibraryEntry? = nil) {
+        guard !ObeliskLinuxSession.shared.requiresRestart else {
+            library.restartNotice = "Restart Madeira before switching from Linux to Wine iOS."
+            return
+        }
         let inLibrary = library.enabled
         guard jitReadyForLaunch(inLibrary: inLibrary, entry: profile?.id,
                                 then: { startDock(game, compactPool: compactPool, profile: profile) }) else { return }
