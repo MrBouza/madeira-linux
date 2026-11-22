@@ -142,11 +142,17 @@ enum EpicCodec {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var sha = Insecure.SHA1()
-        while true {
-            let block = try handle.read(upToCount: 4 << 20) ?? Data()
-            if block.isEmpty { break }
-            sha.update(data: block)
-            progress(block.count)
+        // Each block comes back autoreleased: without a pool per block, a long verification
+        // (41 GB of Rocket League copied in place, then Install) kept every block alive
+        // until the task ended, and the app was killed for memory before the end.
+        var done = false
+        while !done {
+            try autoreleasepool {
+                let block = try handle.read(upToCount: 4 << 20) ?? Data()
+                if block.isEmpty { done = true; return }
+                sha.update(data: block)
+                progress(block.count)
+            }
         }
         return Data(sha.finalize())
     }
