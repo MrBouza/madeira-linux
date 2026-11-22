@@ -1757,8 +1757,8 @@ final class LibraryModel: ObservableObject {
         padAssist = entry.padAssist
         GamepadInput.shared.setPadAssist(padAssist)
         MetalHostView.shared.isHidden = false
-        ProMotionIntent.apply(mode: entry.effectiveFPSMode)
-        ThermalPacing.shared.begin()
+        if entry.runsOnWineLinux { ProMotionIntent.shared.setActive(true) }
+        else { ProMotionIntent.apply(mode: entry.effectiveFPSMode); ThermalPacing.shared.begin() }
         if remember { var played = entry; played.lastPlayed = Date(); save(played) }
         launchDismissLogged = false
         DockStartScreen.shared.begin(dock, at: launchStarted)
@@ -1767,6 +1767,12 @@ final class LibraryModel: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.poll() }
     }
     private func poll() {
+        if activeEntry?.runsOnWineLinux == true {
+            let linux = ObeliskLinuxSession.shared
+            if launching && linux.shownFrames > 0 { showGameView(reason: "linux-confirmed-present") }
+            else if launching && Date().timeIntervalSince(launchStarted) > 30 { launchSlow = true }
+            return
+        }
         let dockStart = DockStartScreen.shared
         if dockStart.active {
             // A Dock start: the desktop's own frames (explorer, the host's console window)
@@ -1868,6 +1874,10 @@ final class LibraryModel: ObservableObject {
     private var controlsSink: AnyCancellable?
 
     func setFPS(_ mode: Int) {
+        if activeEntry?.runsOnWineLinux == true {
+            sessionMessage = "Live frame pacing is not connected to Wine Linux yet."
+            return
+        }
         fpsMode = mode
         ThermalPacing.shared.userChose()
         let applied = ProMotionIntent.supportedMode(mode)
@@ -1881,14 +1891,20 @@ final class LibraryModel: ObservableObject {
         menu = true
     }
     func requestQuit() {
+        if activeEntry?.runsOnWineLinux == true {
+            quitRequested = true; quitRequestedAt = Date(); menu = false
+            ObeliskLinuxSession.shared.requestGameStop()
+            sessionMessage = L("Close requested. Waiting for Wine Linux…")
+            return
+        }
         LibraryKeyboard.hide()
         quitRequested = true
         if quitRequestedAt == nil { quitRequestedAt = Date() }
         // Ask the application to close (Alt+F4) through the normal input queue,
         // so it can save; the surface stays up until the native session ends.
-        winios_post_key(0x12, 1); winios_post_key(0x73, 1)
+        SessionInput.key(0x12, 1); SessionInput.key(0x73, 1)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            winios_post_key(0x73, 0); winios_post_key(0x12, 0)
+            SessionInput.key(0x73, 0); SessionInput.key(0x12, 0)
         }
         sessionMessage = L("Close requested. Confirm any in-game exit dialog.")
         menu = false
@@ -1913,6 +1929,10 @@ final class LibraryModel: ObservableObject {
             if MadeiraConfig.flag("MADEIRA_SESSION_TOOLS") { entry.display = displayMode.rawValue }
             save(entry)
         }
+    }
+    func finishLinuxSession() {
+        guard activeEntry?.runsOnWineLinux == true else { return }
+        finish()
     }
     private func finish() {
         if sawProcess, let next = steamRunRequest() { restartNotice = next }
@@ -6122,6 +6142,7 @@ enum OverlayStyle {
 /// frames (their mean frame time), the 1% high that of the fastest 1%.
 enum FrameTimes {
     static func read(windowMs: UInt32, max: Int = 2048) -> (intervals: [Double], sinceLast: Double) {
+        if ObeliskLinuxSession.shared.isGameSession { return ObeliskLinuxSession.shared.frameTimes(windowMs: windowMs, capacity: max) }
         var buffer = [UInt32](repeating: 0, count: max)
         var since: UInt32 = 0
         let n = Int(madeira_frame_times_us(&buffer, Int32(max), windowMs, &since))
@@ -6148,7 +6169,8 @@ enum FrameTimes {
     static func current(windowMs: UInt32) -> Double? {
         let (ms, since) = read(windowMs: windowMs, max: 512)
         let mean = ms.isEmpty ? 0 : ms.reduce(0, +) / Double(ms.count)
-        let value = max(mean, since > mean ? since : 0)
+        let value = max(mean, since > mean ? since : 0,
+                        ObeliskLinuxSession.shared.isGameSession ? ObeliskLinuxSession.shared.recentMaxFrameMs : 0)
         return value > 0 ? value : nil
     }
 }
@@ -6296,12 +6318,12 @@ struct LibraryMetrics: View {
             result.append(Cell(id: "cpu", label: "CPU", value: cpu.map { String(format: "%.0f%%", $0.total) } ?? "–", width: 50))
             result.append(Cell(id: "top", label: "TOP", value: cpu.map { String(format: "%.0f%%", $0.top) } ?? "–", width: 50))
         }
-        if model.overlayFields.contains("GPU") {
+        if model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession {
             result.append(Cell(id: "gpu", label: "GPU", value: gpu < 0 ? "–" : String(format: "%.0f%%", gpu), width: 50))
             result.append(Cell(id: "gpums", label: "GPU MS", value: gpu < 0 || gpuFrameMs <= 0 ? "–" : String(format: "%.1f", gpuFrameMs), width: 56))
         }
         if model.overlayFields.contains("RAM") { result.append(Cell(id: "ram", label: "MB", value: "\(memory)", width: 54)) }
-        if model.overlayFields.contains("Swap & donor") {
+        if model.overlayFields.contains("Swap & donor") && !ObeliskLinuxSession.shared.isGameSession {
             if donorPoolMB > 0 { result.append(Cell(id: "donor", label: "DONOR", value: "\(donatedMB)", width: 54)) }
             result.append(Cell(id: "swap", label: "SWAP", value: "\(swapFileMB)", width: 54))
         }
@@ -6410,7 +6432,7 @@ struct LibraryMetrics: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(parts.joined(separator: ", "))
             .onAppear {
-                lastCount = madeira_shown_frame_count(); lastTime = Date(); UIDevice.current.isBatteryMonitoringEnabled = true
+                lastCount = ObeliskLinuxSession.sessionShownFrames(); lastTime = Date(); UIDevice.current.isBatteryMonitoringEnabled = true
                 applyGPUMeter()
             }
             .onDisappear { UIDevice.current.isBatteryMonitoringEnabled = false; madeira_gpu_meter_enable(0) }
@@ -6418,7 +6440,7 @@ struct LibraryMetrics: View {
             .onReceive(ticks) { now in
                 tick += 1
                 guard tick % max(1, Int((refresh / 0.5).rounded())) == 0 else { return }
-                let count = madeira_shown_frame_count(); let dt = now.timeIntervalSince(lastTime)
+                let count = ObeliskLinuxSession.sessionShownFrames(); let dt = now.timeIntervalSince(lastTime)
                 let frames = count >= lastCount ? count - lastCount : 0
                 fps = Double(frames) / max(0.001, dt); lastCount = count; lastTime = now
                 // Over the last ten seconds, so a stall stays in the figure for a while.
@@ -6436,12 +6458,12 @@ struct LibraryMetrics: View {
                     thermal = state
                 }
                 if model.overlayFields.contains("CPU") { cpu = cpuMeter.sample() }
-                if model.overlayFields.contains("Swap & donor") {
+                if model.overlayFields.contains("Swap & donor") && !ObeliskLinuxSession.shared.isGameSession {
                     var file: UInt64 = 0, donated: UInt64 = 0, pool: UInt64 = 0, guarded: UInt64 = 0
                     madeira_swap_overlay_stats(&file, &donated, &pool, &guarded)
                     swapFileMB = Int(file); donatedMB = Int(donated); donorPoolMB = Int(pool); donorGuarded = Int(guarded)
                 }
-                if model.overlayFields.contains("GPU") {
+                if model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession {
                     let busy = madeira_gpu_meter_busy_seconds(), buffers = madeira_gpu_meter_cmdbufs()
                     let used = max(0, busy - lastGPUBusy)
                     gpu = buffers > lastGPUBuffers ? min(100, used / max(0.001, dt) * 100) : -1
@@ -6452,7 +6474,7 @@ struct LibraryMetrics: View {
     }
     /// ml1174: command buffers get a GPU-time handler only while GPU is shown.
     private func applyGPUMeter() {
-        madeira_gpu_meter_enable(model.overlayFields.contains("GPU") ? 1 : 0)
+        madeira_gpu_meter_enable(model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession ? 1 : 0)
         lastGPUBusy = madeira_gpu_meter_busy_seconds(); lastGPUBuffers = madeira_gpu_meter_cmdbufs(); gpu = -1
     }
     private var parts: [String] {
@@ -6466,7 +6488,7 @@ struct LibraryMetrics: View {
         if model.overlayFields.contains("CPU") {
             result.append(cpu.map { String(format: "CPU %.0f%% (top %.0f%%)", $0.total, $0.top) } ?? "CPU —")
         }
-        if model.overlayFields.contains("GPU") {
+        if model.overlayFields.contains("GPU") && !ObeliskLinuxSession.shared.isGameSession {
             if gpu < 0 { result.append("GPU —") }
             else if gpuFrameMs > 0 { result.append(String(format: "GPU %.0f%% (%.1f ms)", gpu, gpuFrameMs)) }
             else { result.append(String(format: "GPU %.0f%%", gpu)) }
@@ -6474,7 +6496,7 @@ struct LibraryMetrics: View {
         if model.overlayFields.contains("RAM") { result.append("\(memory) MB") }
         // The memory games' code runs from; "FULL" once a DLL did not fit (JITPoolMeter).
         if model.overlayFields.contains("JIT memory") { result.append(JITPoolMeter.text(JITPoolMeter.current) ?? "JIT —") }
-        if model.overlayFields.contains("Swap & donor") {
+        if model.overlayFields.contains("Swap & donor") && !ObeliskLinuxSession.shared.isGameSession {
             // RAM above is the app's own footprint; donated memory is billed to the
             // extension's ledger, so it is shown beside it rather than added to it.
             if donorPoolMB > 0 {
@@ -6619,8 +6641,8 @@ final class LibraryKeyInput: UIView, UIKeyInput {
                 let vk = Int32(key)
                 if key == 0 { LibraryKeyboard.hide() }
                 else if [0x10, 0x11, 0x12].contains(key) {
-                    if self.held.contains(vk) { self.held.remove(vk); winios_post_key(vk, 0) }
-                    else { self.held.insert(vk); winios_post_key(vk, 1) }
+                    if self.held.contains(vk) { self.held.remove(vk); SessionInput.key(vk, 0) }
+                    else { self.held.insert(vk); SessionInput.key(vk, 1) }
                     button?.isSelected = self.held.contains(vk)
                 } else { self.press(vk) }
             }, for: .touchUpInside)
@@ -6630,21 +6652,21 @@ final class LibraryKeyInput: UIView, UIKeyInput {
         NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8), row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8), row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 4), row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -4), row.heightAnchor.constraint(equalToConstant: 44)])
         return scroll
     }
-    private func press(_ vk: Int32) { winios_post_key(vk, 1); winios_post_key(vk, 0) }
+    private func press(_ vk: Int32) { SessionInput.key(vk, 1); SessionInput.key(vk, 0) }
     func insertText(_ text: String) {
         if HardwareInput.shared.handlesTyping { return }
         HardwareInput.shared.cancelPaste()
         for ch in text {
             guard let (vk, shift) = MetalBackedView.vkForChar(ch) else { continue }
             let temporary = shift && !held.contains(0x10)
-            if temporary { winios_post_key(0x10, 1) }; press(vk); if temporary { winios_post_key(0x10, 0) }
+            if temporary { SessionInput.key(0x10, 1) }; press(vk); if temporary { SessionInput.key(0x10, 0) }
         }
     }
     func deleteBackward() {
         if !HardwareInput.shared.handlesTyping { HardwareInput.shared.cancelPaste(); press(0x08) }
     }
     func releaseModifiers() {
-        for key in held { winios_post_key(key, 0) }
+        for key in held { SessionInput.key(key, 0) }
         held.removeAll()
         for case let button as UIButton in accessoryRow?.arrangedSubviews ?? [] { button.isSelected = false }
     }

@@ -1167,7 +1167,7 @@ final class HardwareInput: ObservableObject {
         if !pressed, deferredCommands.remove(vk) != nil,
            keys.wanted(focused: keyboardFocused).contains(vk) {
             cancelPaste()
-            winios_post_key(vk, 1); winios_post_key(vk, 0)
+            SessionInput.key(vk, 1); SessionInput.key(vk, 0)
         }
         if pressed { keys.press(vk, focused: keyboardFocused) } else { keys.release(vk) }
         if pressed, keyboardFocused, isCommand, keys.physical.isSubset(of: [0x5B, 0x5C]) {
@@ -1191,7 +1191,7 @@ final class HardwareInput: ObservableObject {
             // Post the modifier BEFORE the other key, even though Windows VK
             // sort order places e.g. A before LWIN.
             let wanted = keysPosted.down.union(deferredCommands.intersection(keys.wanted(focused: keyboardFocused)))
-            for command in keysPosted.update(wanted).down { winios_post_key(command, 1) }
+            for command in keysPosted.update(wanted).down { SessionInput.key(command, 1) }
             deferredCommands.removeAll()
         }
         if pressed, keyboardFocused, Self.pointerLockAvailable,
@@ -1207,8 +1207,8 @@ final class HardwareInput: ObservableObject {
 
     private func syncKeys() {
         let edges = keysPosted.update(keys.wanted(focused: keyboardFocused).subtracting(deferredCommands))
-        for vk in edges.up { winios_post_key(vk, 0) }
-        for vk in edges.down { winios_post_key(vk, 1) }
+        for vk in edges.up { SessionInput.key(vk, 0) }
+        for vk in edges.down { SessionInput.key(vk, 1) }
     }
 
     /// Read only in response to an explicit paste gesture, never on a timer.
@@ -1242,7 +1242,7 @@ final class HardwareInput: ObservableObject {
         guard canPaste, let stroke = pasteText.next else { cancelPaste(); return }
         // Retry the SAME scalar under queue pressure. A whole character's
         // down/up (and Shift, or a UTF-16 surrogate pair) is drained together.
-        if winios_try_post_text(stroke.scalar, stroke.vk, stroke.shift ? 1 : 0, Int32(pasteInterval * 1000)) != 0 {
+        if SessionInput.text(stroke.scalar, stroke.vk, stroke.shift ? 1 : 0, Int32(pasteInterval * 1000)) != 0 {
             pasteText.advance()
             if pasteText.next == nil {
                 pasteTimer?.invalidate(); pasteTimer = nil
@@ -1252,7 +1252,7 @@ final class HardwareInput: ObservableObject {
 
     func cancelPaste() {
         pasteTimer?.invalidate(); pasteTimer = nil; pasteText.cancel()
-        winios_cancel_text()
+        SessionInput.cancelText()
     }
 
     // MARK: - mouse
@@ -1487,7 +1487,7 @@ final class HardwareInput: ObservableObject {
         var syncCursor = false
         if desktop, !desktopCursorSynced { desktopCursorSynced = true; syncCursor = true }
         motionLock.unlock()
-        winios_pointer(dx, dy, Self.moveFlag, 0)
+        SessionInput.pointer(dx, dy, Self.moveFlag, 0)
         if desktop { followDesktopCursor(dx, dy, sync: syncCursor) }
         bumpTicker()
     }
@@ -1510,7 +1510,7 @@ final class HardwareInput: ObservableObject {
             MetalBackedView.cursor = CGPoint(x: p.x, y: p.y)
             if sync && (!Self.mouseRoutingEnabled || HardwareInput.shared.cursorShownForRoute) {
                 // Also draws the arrow (winios_pointer draws absolute moves).
-                winios_pointer(Int32(p.x), Int32(p.y), Self.moveFlag | Self.absoluteFlag, 0)
+                SessionInput.pointer(Int32(p.x), Int32(p.y), Self.moveFlag | Self.absoluteFlag, 0)
             } else {
                 winios_cursor_move(Int32(p.x), Int32(p.y))
             }
@@ -1536,7 +1536,7 @@ final class HardwareInput: ObservableObject {
             MetalBackedView.cursor = CGPoint(x: Int(s.x), y: Int(s.y))
             motionLock.lock(); desktopCursorSynced = true; motionLock.unlock()
         }
-        winios_pointer(s.x, s.y, Self.moveFlag | Self.absoluteFlag, 0)
+        SessionInput.pointer(s.x, s.y, Self.moveFlag | Self.absoluteFlag, 0)
         updateTracking()
         renderCursor()
     }
@@ -1629,8 +1629,8 @@ final class HardwareInput: ObservableObject {
 
     private func syncButtons() {
         let edges = buttonsPosted.update(gameButtons)
-        for b in edges.up { let e = b.event(down: false); winios_pointer(0, 0, e.flags, e.data) }
-        for b in edges.down { let e = b.event(down: true); winios_pointer(0, 0, e.flags, e.data) }
+        for b in edges.up { let e = b.event(down: false); SessionInput.pointer(0, 0, e.flags, e.data) }
+        for b in edges.down { let e = b.event(down: true); SessionInput.pointer(0, 0, e.flags, e.data) }
     }
 
     /// Reached from the mouse queue (GCMouse scroll) and from main (UIKit,
@@ -1641,7 +1641,7 @@ final class HardwareInput: ObservableObject {
         let notches = blocked ? [] : wheel.add(x, y)
         tickWheel += notches.count
         motionLock.unlock()
-        for n in notches { winios_pointer(0, 0, n.flags, UInt32(bitPattern: n.delta)) }
+        for n in notches { SessionInput.pointer(0, 0, n.flags, UInt32(bitPattern: n.delta)) }
         if !notches.isEmpty { bumpTicker() }
     }
 
