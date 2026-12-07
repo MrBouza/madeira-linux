@@ -493,7 +493,7 @@ final class ObeliskLinuxSession: ObservableObject {
 
 /// What a Wine Linux game launch needs, worked out by ContentView from the library entry.
 struct ObeliskLinuxGame {
-    /// Stable key for the game's Linux prefix (the Epic app name, else the entry id).
+    /// Stable key for the game's Linux prefix (LibraryEntry.wineLinuxPrefixKey).
     let key: String
     let title: String
     /// The game's install folder on the host, mounted read-only at /opt/game.
@@ -529,7 +529,9 @@ extension ObeliskLinuxSession {
             return "\(game.program) is missing from the game folder."
         }
         if !complete(runtimeState) { return "The Linux runtime is missing or incomplete. Copy it with tools/obelisk/install-linux-runtime.py." }
-        if !complete(prefixState(game.key)) { return "The Linux prefix for \(game.title) is missing or incomplete. Copy it with tools/obelisk/install-linux-runtime.py." }
+        if !complete(prefixState(game.key)) {
+            return "The Linux prefix for \(game.title) is missing or incomplete. Copy one from another game in Game details › Engine, or with tools/obelisk/install-linux-runtime.py --game-key \(game.key)."
+        }
         return LinuxSwapSettings.selected().refusal(available: LinuxSwapSettings.freeBytes(at: linuxSupport))
     }
 
@@ -943,5 +945,250 @@ struct ObeliskLinuxDiagnosticsView: View {
         .navigationTitle("Wine Linux diagnostics")
         .fullScreenCover(isPresented: Binding(get: { session.showDesktop && session.mode == .notepad },
                                               set: { session.showDesktop = $0 })) { ObeliskLinuxDesktopView() }
+    }
+}
+
+// MARK: - Wine Linux for any library game
+
+/// Where a library game is for Wine Linux: the folder mounted read-only at /opt/game, the
+/// program inside it ("/" separators) and the key of its Linux prefix.
+struct WineLinuxTarget {
+    let key: String
+    let folder: URL
+    /// Madeira's choice when Game details › Engine › Program is Default ("" when it has none).
+    let defaultProgram: String
+    /// What starts: the program chosen in Game details, else defaultProgram.
+    let program: String
+}
+
+extension LibraryEntry {
+    /// Every game can choose its engine, except the Desktop and Big Picture entries.
+    var offersWineLinux: Bool { desktop != true && bigPicture != true }
+
+    /// The key of the game's Linux prefix (ObeliskLinuxSession.gameHome): an Epic game keeps its app
+    /// name (the key install-linux-runtime.py and Obelisk use), a Steam game "steam-<App ID>",
+    /// any other game "entry-<library id>".
+    var wineLinuxPrefixKey: String {
+        if let app = epicAppName { return app }
+        if let appID = steamAppID { return "steam-\(appID)" }
+        return "entry-" + id.uuidString
+    }
+
+    /// Folders, relative to drive_c and lowercased, that hold one game per sub-folder. A game in
+    /// one is mounted from that sub-folder, so a program in Binaries/Win64 still reaches the rest of
+    /// the game. Longest first.
+    private static let wineLinuxContainers: [[String]] = [
+        ["program files (x86)", "steam", "steamapps", "common"],
+        ["program files", "steam", "steamapps", "common"],
+        ["program files", "epic games"], ["program files (x86)", "epic games"],
+        ["program files", "ea games"], ["program files (x86)", "ea games"],
+        ["program files"], ["program files (x86)"], ["gog games"], ["itch"], ["games"],
+    ]
+
+    /// The folder, program and prefix Wine Linux uses for this game, or nil when its folder is unknown.
+    @MainActor func wineLinuxTarget() -> WineLinuxTarget? {
+        let drive = LibraryModel.drive
+        let chosen = Self.cleanWineLinuxProgram(wineLinuxProgram)
+        func target(_ folder: URL, _ fallback: String) -> WineLinuxTarget {
+            WineLinuxTarget(key: wineLinuxPrefixKey, folder: folder, defaultProgram: fallback, program: chosen ?? fallback)
+        }
+        if let app = epicAppName {
+            guard let record = EpicLibrary.shared.installed[app] else { return nil }
+            return target(drive.appendingPathComponent(record.folder, isDirectory: true),
+                          Self.wineLinuxEpicProgram[app] ?? record.launchExe)
+        }
+        if steamAppID != nil {
+            // relativePath is the install folder; the program is "The game"'s (Game details › Steam).
+            let program = Self.cleanWineLinuxProgram(steamProgram) ?? ""
+            return target(drive.appendingPathComponent(relativePath, isDirectory: true), program)
+        }
+        // relativePath is the program itself.
+        let parts = relativePath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains("..") else { return nil }
+        let lowered = parts.map { $0.lowercased() }
+        var rootCount = parts.count - 1
+        for container in Self.wineLinuxContainers
+        where parts.count > container.count + 1 && Array(lowered.prefix(container.count)) == container {
+            rootCount = container.count + 1
+            break
+        }
+        let root = parts.prefix(rootCount).reduce(drive) { $0.appendingPathComponent($1, isDirectory: true) }
+        return target(root, parts.dropFirst(rootCount).joined(separator: "/"))
+    }
+
+    /// A program path inside the game folder: "/" separators, no leading "/", no "..". nil when empty or unsafe.
+    static func cleanWineLinuxProgram(_ path: String?) -> String? {
+        guard let path else { return nil }
+        let parts = path.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
+        return parts.joined(separator: "/")
+    }
+
+    /// The game's own arguments for Wine Linux, one per element (a Steam game: Steam's launch
+    /// configuration's first, then the library's). Spaces separate; double quotes group.
+    var wineLinuxArguments: [String] {
+        let text = steamAppID != nil
+            ? [steamProgramArguments ?? "", arguments].filter { !$0.isEmpty }.joined(separator: " ")
+            : arguments
+        return Self.splitWineLinuxArguments(text)
+    }
+
+    static func splitWineLinuxArguments(_ text: String) -> [String] {
+        var result: [String] = [], current = "", quoted = false, started = false
+        for ch in text {
+            if ch == "\"" { quoted.toggle(); started = true; continue }
+            if ch.isWhitespace && !quoted {
+                if started { result.append(current); current = ""; started = false }
+                continue
+            }
+            current.append(ch); started = true
+        }
+        if started { result.append(current) }
+        return result
+    }
+}
+
+extension ObeliskLinuxSession {
+    /// Whether the game with this prefix key has a complete Linux prefix.
+    static func prefixReady(_ key: String) -> Bool { complete(prefixState(key)) }
+
+    /// The keys of every game with a complete Linux prefix.
+    static func completePrefixKeys() -> [String] {
+        let games = linuxSupport.appendingPathComponent("games", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: games.path)) ?? []
+        return names.filter { complete(prefixState($0)) }.sorted()
+    }
+
+    /// The .exe programs in a game folder, relative to it, a few folders deep (shallowest first).
+    static func programs(in folder: URL, depth: Int = 4, limit: Int = 120) -> [String] {
+        let fm = FileManager.default
+        guard let walker = fm.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey],
+                                         options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        let base = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        var found: [String] = []
+        for case let url as URL in walker {
+            var path = url.standardizedFileURL.resolvingSymlinksInPath().path
+            guard path.hasPrefix(base + "/") else { continue }
+            path.removeFirst(base.count + 1)
+            let level = path.split(separator: "/").count
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                if level >= depth { walker.skipDescendants() }
+                continue
+            }
+            if path.lowercased().hasSuffix(".exe") { found.append(path) }
+            if found.count >= limit { break }
+        }
+        return found.sorted { a, b in
+            let la = a.split(separator: "/").count, lb = b.split(separator: "/").count
+            return la != lb ? la < lb : a.localizedStandardCompare(b) == .orderedAscending
+        }
+    }
+
+    /// Gives a game a Linux prefix by copying another game's complete one. Links stay links, and
+    /// the state file is copied last, so a copy that stops halfway never reads as complete. The
+    /// copy carries the other game's prefix as it is (its registry and its saves under users/).
+    static func copyPrefix(from source: String, to key: String) throws {
+        let fm = FileManager.default
+        guard source != key, complete(prefixState(source)) else {
+            throw Failure.message("The Linux prefix of \(source) is not complete.")
+        }
+        let home = gameHome(key)
+        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try? fm.removeItem(at: prefixState(key))
+        let target = home.appendingPathComponent("prefix", isDirectory: true)
+        if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+        try fm.copyItem(at: gameHome(source).appendingPathComponent("prefix", isDirectory: true), to: target)
+        try fm.copyItem(at: prefixState(source), to: prefixState(key))
+        LogStore.shared.log("[obelisk-linux] prefix for \(key) copied from \(source)")
+    }
+}
+
+/// Game details › Engine: Wine iOS or Wine Linux for any library game (ADR-0036 offered it for Epic
+/// games only), the program Wine Linux starts, and the game's Linux prefix.
+struct WineLinuxEngineSection: View {
+    @Binding var entry: LibraryEntry
+    @State private var target: WineLinuxTarget?
+    @State private var programs: [String] = []
+    @State private var prefixReady = false
+    @State private var sources: [String] = []
+    @State private var copying = false
+    @State private var copyError: String?
+
+    var body: some View {
+        Section {
+            Picker("Engine", selection: Binding(get: { entry.engine ?? "ios" },
+                                                set: { entry.engine = $0 == "ios" ? nil : $0 })) {
+                Text("Wine iOS").tag("ios")
+                Text("Wine Linux").tag("linux")
+            }
+            if entry.runsOnWineLinux {
+                if let target {
+                    Picker("Program", selection: Binding(get: { entry.wineLinuxProgram ?? "" },
+                                                         set: { entry.wineLinuxProgram = $0.isEmpty ? nil : $0 })) {
+                        Text(target.defaultProgram.isEmpty ? "Default (none)" : "Default (\(target.defaultProgram))").tag("")
+                        ForEach(choices(target), id: \.self) { Text($0).tag($0) }
+                    }
+                    if prefixReady {
+                        LabeledContent("Linux prefix", value: "Ready")
+                    } else if copying {
+                        HStack { ProgressView(); Text("Copying a Linux prefix…") }
+                    } else {
+                        Text("This game has no Linux prefix yet (key \(target.key)).")
+                            .font(.caption).foregroundStyle(.orange)
+                        ForEach(sources.prefix(4), id: \.self) { source in
+                            Button("Copy the prefix of \(Self.title(forPrefixKey: source))") { copy(from: source, to: target.key) }
+                        }
+                    }
+                    if let copyError { Text(copyError).font(.caption).foregroundStyle(.red) }
+                } else {
+                    Text(entry.epicAppName != nil ? "This Epic game is not installed." : "Madeira cannot find this game's folder.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+        } header: {
+            Text("Engine")
+        } footer: {
+            Text(entry.runsOnWineLinux
+                 ? "Wine Linux (experimental) runs the game in a Linux environment with its anti-cheat, from its own Linux prefix. There is no Steam client in Linux: a Steam game starts as its own program, and one that needs Steam running may not start. Madeira has to restart before switching engines."
+                 : "Wine iOS is Madeira's own engine.")
+        }
+        .task(id: "\(entry.engine ?? "ios")|\(entry.relativePath)") { await refresh() }
+    }
+
+    /// The folder's programs, plus the chosen one if the scan did not list it.
+    private func choices(_ target: WineLinuxTarget) -> [String] {
+        var list = programs.filter { $0 != target.defaultProgram }
+        if let chosen = entry.wineLinuxProgram, chosen != target.defaultProgram, !list.contains(chosen) { list.insert(chosen, at: 0) }
+        return list
+    }
+
+    @MainActor private func refresh() async {
+        guard entry.runsOnWineLinux else { return }
+        let found = entry.wineLinuxTarget()
+        target = found
+        guard let found else { return }
+        prefixReady = ObeliskLinuxSession.prefixReady(found.key)
+        sources = ObeliskLinuxSession.completePrefixKeys().filter { $0 != found.key }
+        let folder = found.folder
+        programs = await Task.detached(priority: .userInitiated) { ObeliskLinuxSession.programs(in: folder) }.value
+    }
+
+    private func copy(from source: String, to key: String) {
+        copying = true; copyError = nil
+        Task { @MainActor in
+            // The copy runs off the main thread; only the strings cross into it.
+            let failure: String? = await Task.detached(priority: .userInitiated) {
+                do { try ObeliskLinuxSession.copyPrefix(from: source, to: key); return nil }
+                catch { return error.localizedDescription }
+            }.value
+            copying = false
+            copyError = failure
+            prefixReady = ObeliskLinuxSession.prefixReady(key)
+        }
+    }
+
+    /// A prefix key as the library's title of the game that owns it.
+    @MainActor private static func title(forPrefixKey key: String) -> String {
+        LibraryModel.shared.entries.first { $0.wineLinuxPrefixKey == key }?.title ?? key
     }
 }

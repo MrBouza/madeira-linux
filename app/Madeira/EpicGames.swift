@@ -449,18 +449,7 @@ struct EpicEntrySection: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if ObeliskLinuxSession.bundled {
-                // ADR-0036: the engine is chosen per game, as Obelisk does on macOS.
-                Picker("Engine", selection: Binding(get: { entry.engine ?? "ios" },
-                                                    set: { entry.engine = $0 == "ios" ? nil : $0 })) {
-                    Text("Wine iOS").tag("ios")
-                    Text("Wine Linux").tag("linux")
-                }
-                Text(entry.runsOnWineLinux
-                     ? "Wine Linux (experimental) runs the game in a Linux environment with Easy Anti-Cheat, from its own Linux prefix. Madeira has to restart before switching engines."
-                     : "Wine iOS is Madeira's own engine.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            // The engine picker is in Game details › Engine for every game (WineLinuxEngineSection).
             if LibraryEntry.epicAntiCheatOffProgram[app] != nil, !entry.runsOnWineLinux {
                 Toggle("Start without Easy Anti-Cheat", isOn: Binding(get: { entry.epicAntiCheatOff != false },
                                                                        set: { entry.epicAntiCheatOff = $0 ? nil : false }))

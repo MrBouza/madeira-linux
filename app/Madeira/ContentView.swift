@@ -2640,30 +2640,41 @@ struct ContentView: View {
         startLibraryEntry(entry)
     }
 
-    /// ADR-0036: an Epic game under Wine Linux. Its install folder is mounted read-only in the
-    /// guest, its own Linux prefix is used, and it starts with its anti-cheat
-    /// (LibraryEntry.wineLinuxEpicProgram). Only Epic games for now.
+    /// ADR-0036: a library game under Wine Linux. Its game folder is mounted read-only in the
+    /// guest, its own Linux prefix is used, and it starts the program LibraryEntry.wineLinuxTarget
+    /// names (an Epic game: the program that starts its anti-cheat, with Epic's sign-in arguments;
+    /// a Steam game: its own program, as there is no Steam client in the guest).
     private func startWineLinuxEntry(_ entry: LibraryEntry) {
-        guard let app = entry.epicAppName, let record = EpicLibrary.shared.installed[app] else {
-            library.error = "Wine Linux starts Epic games only for now."; return
+        guard let target = entry.wineLinuxTarget() else {
+            library.error = entry.epicAppName != nil
+                ? "This Epic game is not installed."
+                : "Madeira cannot find this game's folder for Wine Linux."
+            return
         }
-        guard !record.requiresOwnershipToken else {
+        guard !target.program.isEmpty else {
+            library.error = "Choose the program Wine Linux starts in Game details › Engine › Program."; return
+        }
+        if let app = entry.epicAppName, EpicLibrary.shared.installed[app]?.requiresOwnershipToken == true {
             library.error = "This Epic game needs an ownership token, which Wine Linux does not pass yet."; return
         }
         let size = entry.resolution.split(separator: "x").compactMap { Int($0) }
         var game = ObeliskLinuxGame(
-            key: app, title: entry.title,
-            folder: LibraryModel.drive.appendingPathComponent(record.folder, isDirectory: true),
-            program: LibraryEntry.wineLinuxEpicProgram[app] ?? record.launchExe,
+            key: target.key, title: entry.title, folder: target.folder, program: target.program,
             arguments: [], width: size.count == 2 ? size[0] : 1280, height: size.count == 2 ? size[1] : 720,
             arenaMB: 768)
         if let problem = ObeliskLinuxSession.missing(for: game) { library.error = problem; return }
-        logStore.log("[obelisk-linux] play \(app) program=\(game.program)")
+        logStore.log("[obelisk-linux] play \(target.key) program=\(game.program)" +
+                     (entry.wineLinuxProgram == nil ? "" : " (chosen in Game details)"))
+        let own = entry.wineLinuxArguments
         Task { @MainActor in
-            do {
-                game.arguments = try await EpicLibrary.shared.launchArgumentList(appName: app)
-            } catch {
-                library.error = "Epic sign-in arguments failed: \(error.localizedDescription)"; return
+            if let app = entry.epicAppName {
+                do {
+                    game.arguments = try await EpicLibrary.shared.launchArgumentList(appName: app) + own
+                } catch {
+                    library.error = "Epic sign-in arguments failed: \(error.localizedDescription)"; return
+                }
+            } else {
+                game.arguments = own
             }
             ObeliskLinuxSession.shared.startGame(game, entry: entry)
             game.arguments = []

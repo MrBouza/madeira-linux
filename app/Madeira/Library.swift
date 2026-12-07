@@ -343,6 +343,10 @@ struct LibraryEntry: Codable, Identifiable {
     /// (validated on iPhone by ObeliskHello, 16 Nov 2026), never epicAntiCheatOffProgram.
     /// Other Epic games start the program Epic names.
     static let wineLinuxEpicProgram: [String: String] = ["Sugar": "Binaries/Win64/RocketLeague_EAC.exe"]
+    /// Wine Linux: the program to start, relative to the game folder mounted at /opt/game,
+    /// with "/" separators ("start_protected_game.exe"). nil: Madeira's default for the game
+    /// (LibraryEntry.wineLinuxTarget). Optional, so older files decode.
+    var wineLinuxProgram: String?
     /// Fastsync's per-game switches, used only while Settings › Sync engine is
     /// Fastsync: "Fast synchronization" (nil = on; off gives this game Wine's
     /// standard sync) and "Fast semaphore waits" (nil = off). Optional, so older
@@ -4102,7 +4106,9 @@ struct LibraryDetail: View {
                 error = L("This game's update has not finished. Resume it and wait for it to complete before playing."); return
             }
             let installed = SteamGamesModel.shared.games.first { $0.id == appID }?.installed ?? false
-            if entry.startsSteamGameDirectly {
+            if entry.runsOnWineLinux {
+                // Wine Linux starts the game's own program, without Madeira Dock or Valve's client.
+            } else if entry.startsSteamGameDirectly {
                 if let blocker = SteamDirectStart.blocker(installed: installed, program: entry.steamProgram) { error = blocker; return }
             } else if let blocker = SteamGamesRules.blocker(installed: installed, client: MadeiraDock.clientInstalled, signedIn: SteamSignIn.isSignedIn) {
                 error = blocker; return
@@ -4558,6 +4564,10 @@ struct LibraryDetail: View {
                 }
                 if entry.eaOfferID != nil {
                     EAEntrySection(entry: $entry) { leaving = true; dismiss() }
+                }
+                // ADR-0036: the engine is chosen per game, for any library game (WineLinuxEngineSection).
+                if ObeliskLinuxSession.bundled, entry.offersWineLinux {
+                    WineLinuxEngineSection(entry: $entry)
                 }
                 Section {
                     FPSChoice(mode: $entry.fpsMode)
